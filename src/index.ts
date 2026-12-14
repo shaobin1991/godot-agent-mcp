@@ -8,6 +8,8 @@
  */
 
 import { fileURLToPath } from 'url';
+import { editorLogTool, editorLog, attachTool, attachScript, usage, discovery, projectFiles, launchEditor } from './project.js';
+import { Runtime } from './runtime.js';
 import { join, dirname, basename, normalize } from 'path';
 import { existsSync, readdirSync, mkdirSync } from 'fs';
 import { spawn, execFile } from 'child_process';
@@ -62,6 +64,7 @@ interface OperationParams {
  * Main server class for the Godot MCP server
  */
 class GodotServer {
+  private runtime = new Runtime();
   private server: Server;
   private activeProcess: GodotProcess | null = null;
   private godotPath: string | null = null;
@@ -138,7 +141,7 @@ class GodotServer {
     // Initialize the MCP server
     this.server = new Server(
       {
-        name: 'godot-mcp',
+        name: 'godot-agent-mcp',
         version: '0.1.0',
       },
       {
@@ -155,10 +158,9 @@ class GodotServer {
     this.server.onerror = (error) => console.error('[MCP Error]', error);
 
     // Cleanup on exit
-    process.on('SIGINT', async () => {
-      await this.cleanup();
-      process.exit(0);
-    });
+    process.once('SIGINT', () => void this.cleanup());
+    process.once('SIGTERM', () => void this.cleanup());
+    process.stdin.once('end', () => void this.cleanup());
   }
 
   /**
@@ -392,6 +394,7 @@ class GodotServer {
    * Clean up resources when shutting down
    */
   private async cleanup() {
+    this.runtime.close();
     this.logDebug('Cleaning up resources');
     if (this.activeProcess) {
       this.logDebug('Killing active Godot process');
@@ -667,9 +670,13 @@ class GodotServer {
     // Define available tools
     this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: [
+        ...this.runtime.tools,
+        discovery,
+        editorLogTool,
+        attachTool,
         {
           name: 'launch_editor',
-          description: 'Launch Godot editor for a specific project',
+          description: 'Start the editor and report early failures and startup output. Project readiness is not checked.',
           inputSchema: {
             type: 'object',
             properties: {
@@ -927,43 +934,67 @@ class GodotServer {
     }));
 
     // Handle tool calls
-    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
-      this.logDebug(`Handling tool request: ${request.params.name}`);
-      switch (request.params.name) {
-        case 'launch_editor':
-          return await this.handleLaunchEditor(request.params.arguments);
-        case 'run_project':
-          return await this.handleRunProject(request.params.arguments);
-        case 'get_debug_output':
-          return await this.handleGetDebugOutput();
-        case 'stop_project':
-          return await this.handleStopProject();
-        case 'get_godot_version':
-          return await this.handleGetGodotVersion();
-        case 'list_projects':
-          return await this.handleListProjects(request.params.arguments);
-        case 'get_project_info':
-          return await this.handleGetProjectInfo(request.params.arguments);
-        case 'create_scene':
-          return await this.handleCreateScene(request.params.arguments);
-        case 'add_node':
-          return await this.handleAddNode(request.params.arguments);
-        case 'load_sprite':
-          return await this.handleLoadSprite(request.params.arguments);
-        case 'export_mesh_library':
-          return await this.handleExportMeshLibrary(request.params.arguments);
-        case 'save_scene':
-          return await this.handleSaveScene(request.params.arguments);
-        case 'get_uid':
-          return await this.handleGetUid(request.params.arguments);
-        case 'update_project_uids':
-          return await this.handleUpdateProjectUids(request.params.arguments);
-        default:
-          throw new McpError(
-            ErrorCode.MethodNotFound,
-            `Unknown tool: ${request.params.name}`
-          );
-      }
+    this.server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
+      const dispatch = async () => {
+        if (this.runtime.tools.some(tool => tool.name === request.params.name)) {
+          return this.runtime.call(request.params.name, request.params.arguments, signal);
+        }
+        this.logDebug(`Handling tool request: ${request.params.name}`);
+        switch (request.params.name) {
+          case 'editor_log':
+          case 'attach_csharp_script':
+            try {
+              const args = request.params.arguments ?? {};
+              const data = request.params.name === 'editor_log' ? editorLog(args) :
+                await attachScript(args, (params, root) => this.executeOperation('attach_csharp_script', params, root));
+              return { content: [{ type: 'text', text: JSON.stringify(data) }] };
+            } catch (error) {
+              return this.createErrorResponse((error as Error).message);
+            }
+          case 'list_project_files':
+            try {
+              const page = await projectFiles(request.params.arguments ?? {});
+              return { content: [{ type: 'text', text: JSON.stringify(page) }] };
+            } catch (error) {
+              return this.createErrorResponse((error as Error).message);
+            }
+          case 'launch_editor':
+            return await this.handleLaunchEditor(request.params.arguments);
+          case 'run_project':
+            return await this.handleRunProject(request.params.arguments);
+          case 'get_debug_output':
+            return await this.handleGetDebugOutput();
+          case 'stop_project':
+            return await this.handleStopProject();
+          case 'get_godot_version':
+            return await this.handleGetGodotVersion();
+          case 'list_projects':
+            return await this.handleListProjects(request.params.arguments);
+          case 'get_project_info':
+            return await this.handleGetProjectInfo(request.params.arguments);
+          case 'create_scene':
+            return await this.handleCreateScene(request.params.arguments);
+          case 'add_node':
+            return await this.handleAddNode(request.params.arguments);
+          case 'load_sprite':
+            return await this.handleLoadSprite(request.params.arguments);
+          case 'export_mesh_library':
+            return await this.handleExportMeshLibrary(request.params.arguments);
+          case 'save_scene':
+            return await this.handleSaveScene(request.params.arguments);
+          case 'get_uid':
+            return await this.handleGetUid(request.params.arguments);
+          case 'update_project_uids':
+            return await this.handleUpdateProjectUids(request.params.arguments);
+          default:
+            throw new McpError(
+              ErrorCode.MethodNotFound,
+              `Unknown tool: ${request.params.name}`
+            );
+        }
+      };
+      const result = await dispatch();
+      return { ...result, _meta: { ...result._meta, 'godot/usage': usage(request.params.arguments, result.content) } };
     });
   }
 
@@ -1017,22 +1048,8 @@ class GodotServer {
       }
 
       this.logDebug(`Launching Godot editor for project: ${args.projectPath}`);
-      const process = spawn(this.godotPath, ['-e', '--path', args.projectPath], {
-        stdio: 'pipe',
-      });
-
-      process.on('error', (err: Error) => {
-        console.error('Failed to start Godot editor:', err);
-      });
-
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Godot editor launched successfully for project at ${args.projectPath}.`,
-          },
-        ],
-      };
+      const text = await launchEditor(this.godotPath, args.projectPath);
+      return { content: [{ type: 'text', text }] };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       return this.createErrorResponse(
@@ -2201,11 +2218,13 @@ class GodotServer {
 
       console.error(`[SERVER] Using Godot at: ${this.godotPath}`);
 
+      await this.runtime.start(this.godotPath);
       const transport = new StdioServerTransport();
       await this.server.connect(transport);
-      console.error('Godot MCP server running on stdio');
+      console.error('Godot Agent MCP running on stdio');
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      this.runtime.close();
       console.error('[SERVER] Failed to start:', errorMessage);
       process.exit(1);
     }

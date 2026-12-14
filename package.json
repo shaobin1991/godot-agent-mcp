@@ -1,7 +1,8 @@
 {
-  "name": "godot-mcp",
-  "version": "0.1.1",
-  "description": "MCP server for interfacing with Godot game engine. Provides tools for launching the editor, running projects, and capturing debug output.",
+  "name": "godot-agent-mcp",
+  "version": "0.1.0",
+  "godotAgentProtocol": 1,
+  "description": "Godot project editing and controlled runtime sessions over one MCP connection",
   "keywords": [
     "godot",
     "mcp",
@@ -9,31 +10,33 @@
     "claude",
     "cline"
   ],
-  "homepage": "https://github.com/Coding-Solo/godot-mcp",
-  "bugs": {
-    "url": "https://github.com/Coding-Solo/godot-mcp/issues"
-  },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/Coding-Solo/godot-mcp.git"
-  },
   "license": "MIT",
-  "author": "Solomon Elias <solomon@sippy.ai>",
   "type": "module",
   "bin": {
-    "godot-mcp": "./build/index.js"
+    "godot-agent-mcp": "./build/index.js"
   },
   "files": [
-    "build"
+    "build/index.js",
+    "build/runtime.js",
+    "build/project.js",
+    "build/scripts/godot_operations.gd",
+    "CONTRIBUTING.md",
+    "CONTRIBUTING.zh.md",
+    "CHANGELOG.md",
+    "CHANGELOG.zh.md",
+    "docs/*.md",
+    "README.zh.md"
   ],
   "scripts": {
     "build": "tsc && node scripts/build.js",
     "inspector": "npx @modelcontextprotocol/inspector build/index.js",
     "prepare": "npm run build",
-    "watch": "tsc --watch"
+    "watch": "tsc --watch",
+    "start": "node build/index.js",
+    "test": "node --test scripts/project.test.js scripts/runtime.test.js && node scripts/smoke.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "0.6.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "axios": "^1.7.9",
     "fs-extra": "^11.2.0"
   },
@@ -42,6 +45,14 @@
     "typescript": "^5.3.3"
   },
   "engines": {
-    "node": ">=18.0.0"
-  }
+    "node": ">=20"
+  },
+  "overrides": {
+    "zod": "4.6.7",
+    "cross-spawn": "7.1.1"
+  },
+  "contributors": [
+    "Solomon Elias <solomon@sippy.ai>",
+    "Godot Agent MCP contributors"
+  ]
 }

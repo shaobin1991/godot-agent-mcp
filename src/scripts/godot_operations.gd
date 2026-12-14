@@ -59,6 +59,10 @@ func _init():
     match operation:
         "create_scene":
             create_scene(params)
+        "attach_csharp_script":
+            if not attach_csharp_script(params):
+                quit(1)
+                return
         "add_node":
             add_node(params)
         "load_sprite":
@@ -1184,3 +1188,40 @@ func save_scene(params):
             printerr("Failed to save scene: " + str(error))
     else:
         printerr("Failed to pack scene: " + str(result))
+
+
+func attach_csharp_script(params):
+    if not ClassDB.class_exists("CSharpScript"):
+        log_error("Use a .NET-enabled Godot editor")
+        return false
+    var script = load(params.script_path)
+    var scene = load(params.scene_path)
+    if not script is Script or not script.can_instantiate() or not scene is PackedScene:
+        log_error("Build the C# project before attaching the script")
+        return false
+    var root = scene.instantiate()
+    if root == null:
+        return false
+    var target = root.get_node_or_null(params.node_path)
+    if target == null or target.get_script() != null or not target.is_class(script.get_instance_base_type()):
+        root.free()
+        log_error("Missing node, existing script or incompatible node type")
+        return false
+    target.set_script(script)
+    var saved = PackedScene.new()
+    var ok = target.get_script() == script and saved.pack(root) == OK
+    root.free()
+    if not ok or ResourceSaver.save(saved, params.output) != OK:
+        return false
+    var loaded = ResourceLoader.load(params.output, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE)
+    if loaded == null:
+        return false
+    var check = loaded.instantiate()
+    if check == null:
+        return false
+    var bound = check.get_node_or_null(params.node_path)
+    ok = bound != null and bound.get_script() != null and bound.get_script().resource_path == script.resource_path
+    check.free()
+    if ok:
+        print("AGENT_SCRIPT_VERIFIED")
+    return ok
